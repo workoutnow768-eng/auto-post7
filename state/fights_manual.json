@@ -5,7 +5,7 @@
     "12:00",
     "19:00"
   ],
-  "scheduled_up_to_utc": "2026-11-28T12:00:00Z",
+  "scheduled_up_to_utc": "2026-11-29T19:00:00Z",
   "start_frame_reference_job_id": "081f8710-41cd-41a7-a1c8-65fc2adbb38f",
   "used_fighter_breeds": [
     "Staffordshire Bull Terrier",
@@ -120,7 +120,11 @@
     "Scottish Deerhound",
     "Raccoon",
     "Saluki",
-    "Wombat"
+    "Wombat",
+    "Alpaca",
+    "Norwegian Forest Cat (cat)",
+    "Kuvasz",
+    "Beaver"
   ],
   "log": [
     "2026-11-02: Bullmastiff vs Bedlington Terrier @ 2026-11-06T19:00:00Z (2nd fight skipped: Komondor vs Miniature Schnauzer and retry Irish Wolfhound vs West Highland Terrier both ip_detected)",
@@ -140,6 +144,7 @@
     "2026-11-25: Goat vs Maine Coon (cat) @ 2026-11-25T12:00:00Z, Anatolian Shepherd vs Silky Terrier @ 2026-11-25T19:00:00Z",
     "2026-11-26: Honey Badger vs Hippo @ 2026-11-26T12:00:00Z, Llama vs Norfolk Terrier @ 2026-11-26T19:00:00Z (first pick Australian Cattle Dog vs Persian (cat) ip_detected)",
     "2026-11-27: Gorilla vs Bengal (cat) @ 2026-11-27T12:00:00Z, Scottish Deerhound vs Raccoon @ 2026-11-27T19:00:00Z",
-    "2026-11-28: Saluki vs Wombat @ 2026-11-28T12:00:00Z (2nd fight skipped: Ragdoll (cat) vs Rooster and retry British Shorthair (cat) vs Otter both ip_detected)"
+    "2026-11-28: Saluki vs Wombat @ 2026-11-28T12:00:00Z (2nd fight skipped: Ragdoll (cat) vs Rooster and retry British Shorthair (cat) vs Otter both ip_detected)",
+    "2026-11-29: Alpaca vs Norwegian Forest Cat (cat) @ 2026-11-29T12:00:00Z, Kuvasz vs Beaver @ 2026-11-29T19:00:00Z"
   ]
 }
