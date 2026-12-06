@@ -569,7 +569,12 @@ def write_story_files(d, spoken, caption, hashtags, items, checked_at):
 
 # All voice settings in one place.
 VOICE = {
-    "engine": "auto",  # "elevenlabs" | "sapi" | "auto" (ElevenLabs if key found)
+    # "auto": ElevenLabs if a key is found, else Kokoro (free, local),
+    # else SAPI on Windows. Also accepts "elevenlabs" | "kokoro" | "sapi".
+    "engine": "auto",
+    # Kokoro voice (free fallback; None disables). British males:
+    # bm_george, bm_fable, bm_lewis, bm_daniel - see rendered samples.
+    "kokoro_voice": "bm_george",
     # The id is used directly; set it to None to resolve the name via the
     # voices endpoint instead (the voice must be in the account's My Voices).
     "elevenlabs_voice_name": "Chris Brift",
@@ -649,12 +654,24 @@ def track_usage(chars, usage_file=None):
 
 
 def require_elevenlabs():
-    """On CI/Linux there is no SAPI: fail loud rather than post a robot or
-    silent voice. Windows local runs keep the silent SAPI fallback."""
-    v = os.environ.get("NEWSDESK_REQUIRE_ELEVENLABS")
-    if v in ("0", "1"):  # explicit override (tests force "0" on any OS)
-        return v == "1"
-    return sys.platform != "win32"
+    """NEWSDESK_REQUIRE_ELEVENLABS=1 forces ElevenLabs: no fallback at all."""
+    return os.environ.get("NEWSDESK_REQUIRE_ELEVENLABS") == "1"
+
+
+_KOKORO = {}  # lang_code -> pipeline, loaded once per run
+
+
+def kokoro_tts(text, wav_path, voice):
+    """Free local neural TTS (Kokoro-82M, Apache-2.0, commercial OK).
+    The model is fetched from Hugging Face on first use and cached."""
+    from kokoro import KPipeline
+    import numpy as np
+    import soundfile as sf
+    lang = voice[0]  # 'b' -> British English, 'a' -> American
+    if lang not in _KOKORO:
+        _KOKORO[lang] = KPipeline(lang_code=lang)
+    audio = [a for _, _, a in _KOKORO[lang](text, voice=voice)]
+    sf.write(wav_path, np.concatenate(audio), 24000)
 
 
 def synth_voice(text, d):
@@ -688,13 +705,24 @@ def synth_voice(text, d):
                       "(professional voices need a paid slot), or it must be "
                       "added to My Voices on the account")
     elif VOICE["engine"] == "elevenlabs" and not key:
-        print("  no ElevenLabs key found, falling back to SAPI")
+        print("  no ElevenLabs key found, falling back")
     if require_elevenlabs():
-        sys.exit("ElevenLabs TTS is required here (non-Windows or "
-                 "NEWSDESK_REQUIRE_ELEVENLABS=1) but was unavailable - "
-                 "failing instead of using a robot/silent voice. Check "
-                 "ELEVENLABS_API_KEY and the log above.")
+        sys.exit("ElevenLabs TTS is required (NEWSDESK_REQUIRE_ELEVENLABS=1)"
+                 " but was unavailable - check ELEVENLABS_API_KEY and the "
+                 "log above.")
     wav = os.path.join(d, "voice.wav")
+    if VOICE["engine"] in ("auto", "kokoro") and VOICE["kokoro_voice"]:
+        try:
+            kokoro_tts(text, wav, VOICE["kokoro_voice"])
+            print(f"  Kokoro TTS ok ({VOICE['kokoro_voice']}, free/local)")
+            return wav
+        except Exception as e:
+            print(f"  Kokoro TTS failed ({type(e).__name__}: {e})")
+    # SAPI is robotic: never auto-post it. Windows local builds only.
+    if sys.platform != "win32" and \
+            os.environ.get("NEWSDESK_REQUIRE_ELEVENLABS") != "0":
+        sys.exit("no usable TTS (ElevenLabs and Kokoro both unavailable) - "
+                 "failing instead of a robot/silent voice. See log above.")
     tts_to_wav(text, wav, VOICE["sapi_voice"])
     return wav
 
