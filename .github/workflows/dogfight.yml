@@ -1,10 +1,10 @@
 name: Dog Fight Bot
 
 on:
-  schedule:
+  # schedule:
     # 06:23 UTC daily -- off the hour (GitHub delays on-the-hour crons).
     # Generates tomorrow's 3 episodes; video gen can take a while.
-    - cron: "23 6 * * *"
+    # - cron: "23 6 * * *"
   workflow_dispatch: {}
 
 permissions:
