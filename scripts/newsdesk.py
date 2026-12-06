@@ -572,9 +572,9 @@ VOICE = {
     # "auto": ElevenLabs if a key is found, else Kokoro (free, local),
     # else SAPI on Windows. Also accepts "elevenlabs" | "kokoro" | "sapi".
     "engine": "auto",
-    # Kokoro voice (free fallback; None disables). British males:
-    # bm_george, bm_fable, bm_lewis, bm_daniel - see rendered samples.
-    "kokoro_voice": "bm_george",
+    # Kokoro voice (free fallback; None disables). Owner picked am_michael
+    # from samples; others: bm_george, bm_fable, bm_lewis, bm_daniel.
+    "kokoro_voice": "am_michael",
     # The id is used directly; set it to None to resolve the name via the
     # voices endpoint instead (the voice must be in the account's My Voices).
     "elevenlabs_voice_name": "Chris Brift",
