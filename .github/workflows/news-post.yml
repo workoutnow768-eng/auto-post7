@@ -1,0 +1,73 @@
+name: News Desk Daily
+
+on:
+  schedule:
+    # Off the hour (GitHub delays on-the-hour crons). Each run builds BOTH
+    # niches (news + tech) and schedules one Buffer post per niche.
+    # 04:37 UTC: morning run -- posts go live ~10 min after the build
+    # (owner's explicit choice: post immediately). NOBODY reviews the video
+    # before it is live; the fallback is deleting the TikTok post itself.
+    - cron: "37 4 * * *"
+    # 19:37 UTC: evening run -- posts at 21:00 Europe/London (computed
+    # DST-correct in news_post.py). 9pm London is 20:00 UTC in summer and
+    # 21:00 UTC in winter, so the build must finish before 20:00 UTC
+    # year-round; a later cron would trip the post-immediately fallback
+    # in summer.
+    - cron: "37 19 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repo-push
+  cancel-in-progress: false
+
+jobs:
+  news:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: System deps (render + fonts)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - run: pip install -r requirements.txt
+
+      # --slot defaults from the UTC hour: <12 -> am, else pm
+      - name: Build the news roundup (fails loud without working ElevenLabs)
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+        run: python scripts/news_post.py --build --niche news
+
+      - name: Build the tech roundup
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+        run: python scripts/news_post.py --build --niche tech
+
+      - name: Commit + push the videos (Buffer fetches them by URL)
+        run: |
+          git config user.name "social-bot"
+          git config user.email "social-bot@users.noreply.github.com"
+          # news_post.py --build already pruned output/ on disk;
+          # git add stages those deletions too
+          git add output
+          git diff --cached --quiet || git commit -m "News: roundups $(date -u +%Y-%m-%d)"
+          git push
+
+      # news first so an unset/broken tech channel never blocks the news
+      # post. The two niches are on SEPARATE Buffer accounts: own tokens.
+      - name: Schedule news on Buffer
+        env:
+          BUFFER_ACCESS_TOKEN_DOGS: ${{ secrets.BUFFER_ACCESS_TOKEN_DOGS }}
+        run: python scripts/news_post.py --schedule --niche news
+
+      - name: Schedule tech on Buffer
+        env:
+          BUFFER_ACCESS_TOKEN_TECH: ${{ secrets.BUFFER_ACCESS_TOKEN_TECH }}
+        run: python scripts/news_post.py --schedule --niche tech
