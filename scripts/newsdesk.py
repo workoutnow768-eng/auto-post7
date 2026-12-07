@@ -307,8 +307,10 @@ def find_photo(text):
     ent = photo_entity([(e.text, e.label_) for e in _NLP[0](text).ents])
     if not ent:
         return None
+    # exact title (+redirects) only: a search once matched an unrelated
+    # stadium photo for a person with no article
     pages = _wiki("https://en.wikipedia.org/w/api.php", action="query",
-                  generator="search", gsrsearch=ent, gsrlimit=1,
+                  titles=ent, redirects=1,
                   prop="pageimages|pageprops", piprop="name")
     page = (pages.get("query") or {}).get("pages", [{}])[0]
     fname = page.get("pageimage")
@@ -646,6 +648,7 @@ VOICE = {
     # Kokoro voice (free fallback; None disables). Owner picked am_puck
     # from 10 samples (2026-12-07); best-rated: af_heart, am_fenrir.
     "kokoro_voice": "am_puck",
+    "kokoro_speed": 1.25,  # owner: Puck reads too slowly at 1.0
     # The id is used directly; set it to None to resolve the name via the
     # voices endpoint instead (the voice must be in the account's My Voices).
     "elevenlabs_voice_name": "Chris Brift",
@@ -741,7 +744,8 @@ def kokoro_tts(text, wav_path, voice):
     lang = voice[0]  # 'b' -> British English, 'a' -> American
     if lang not in _KOKORO:
         _KOKORO[lang] = KPipeline(lang_code=lang)
-    audio = [a for _, _, a in _KOKORO[lang](text, voice=voice)]
+    audio = [a for _, _, a in _KOKORO[lang](
+        text, voice=voice, speed=VOICE.get("kokoro_speed", 1.0))]
     sf.write(wav_path, np.concatenate(audio), 24000)
 
 

@@ -28,7 +28,7 @@ CONFIG = {
     # Buffer channel name/displayName per niche. Leave "" and the schedule
     # step fails listing that account's channels to pick from.
     "buffer_channels": {"news": "ai_clean",  # owner-confirmed 2026-12-07
-                        "tech": ""},
+                        "tech": "spongebob prime"},  # owner, 2026-12-07; unsure of exact label
     # minutes between scheduling and the Buffer slot for the am run. Owner
     # chose "post immediately": 10 min is clock-skew safety, NOT review.
     "post_delay_minutes": 10,
