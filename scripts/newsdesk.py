@@ -275,27 +275,51 @@ def strip_html(s):
 # ---------- story photo (real file photo of the story's subject) ----------
 # A real Wikimedia Commons photo of the main person/organisation/thing - never
 # AI imagery, never a photo claimed to show the event itself (labelled "File
-# photo"). Places are left to the map. Any failure -> the map stays.
-PHOTO_LABELS = ("PERSON", "ORG", "PRODUCT", "FAC", "EVENT", "WORK_OF_ART")
+# photo"). Subjects first, then a photo of the place (city/region; country
+# lead images are flags = svg = rejected). Nothing found -> the map stays.
+PHOTO_LABELS = ("PERSON", "ORG", "PRODUCT", "FAC", "EVENT", "WORK_OF_ART",
+                "GPE", "LOC")
 PHOTO_LICENSES = re.compile(r"^(CC BY(-SA)? [\d.]+|CC0|Public domain|PD)", re.I)
 _NLP = []
 
 
-def photo_entity(ents):
-    """Best subject from spaCy (text, label) pairs: by PHOTO_LABELS order,
-    first mention wins within a label. None if only places/dates etc."""
-    ranked = [(PHOTO_LABELS.index(l), i, t) for i, (t, l) in enumerate(ents)
-              if l in PHOTO_LABELS and len(t) > 2]
-    return min(ranked)[2] if ranked else None
+def photo_entities(ents, limit=5):
+    """Candidate subjects from spaCy (text, label) pairs, best first: by
+    PHOTO_LABELS order, first mention wins within a label, no repeats."""
+    # never an outlet (its photo/logo would be outlet branding)
+    outlets = {o.lower() for n in NICHES.values() for o in n["feeds"]}
+    ranked = sorted((PHOTO_LABELS.index(l), i, t.strip())
+                    for i, (t, l) in enumerate(ents)
+                    if l in PHOTO_LABELS and len(t.strip()) > 2
+                    and not any(o in t.lower() or t.lower().removeprefix("the ")
+                                in o for o in outlets))
+    out = []
+    for _, _, t in ranked:
+        if t.lower() not in {o.lower() for o in out}:
+            out.append(t)
+    return out[:limit]
 
 
 def photo_license_ok(short_name):
     return bool(PHOTO_LICENSES.match(short_name or ""))
 
 
+def _wm_fetch(url, timeout=30):
+    """Wikimedia GET that rides out its burst rate limit (HTTP 429)."""
+    import time
+    import urllib.error
+    for wait in (2, 6, 15, None):
+        try:
+            return fetch(url, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or wait is None:
+                raise
+            time.sleep(int(e.headers.get("Retry-After") or wait))
+
+
 def _wiki(api, **params):
     q = urllib.parse.urlencode({"format": "json", "formatversion": 2, **params})
-    return json.loads(fetch(f"{api}?{q}"))
+    return json.loads(_wm_fetch(f"{api}?{q}"))
 
 
 def find_photo(text):
@@ -304,13 +328,19 @@ def find_photo(text):
     if not _NLP:
         import spacy
         _NLP.append(spacy.load("en_core_web_sm"))
-    ent = photo_entity([(e.text, e.label_) for e in _NLP[0](text).ents])
-    if not ent:
-        return None
+    ents = [(e.text, e.label_) for e in _NLP[0](text).ents]
+    for ent in photo_entities(ents):
+        found = _commons_photo(ent)
+        if found:
+            return found
+    return None
+
+
+def _commons_photo(title):
     # exact title (+redirects) only: a search once matched an unrelated
     # stadium photo for a person with no article
     pages = _wiki("https://en.wikipedia.org/w/api.php", action="query",
-                  titles=ent, redirects=1,
+                  titles=title, redirects=1,
                   prop="pageimages|pageprops", piprop="name")
     page = (pages.get("query") or {}).get("pages", [{}])[0]
     fname = page.get("pageimage")
@@ -321,7 +351,7 @@ def find_photo(text):
     # only files hosted on Commons (local enwiki files are often fair-use)
     info = _wiki("https://commons.wikimedia.org/w/api.php", action="query",
                  titles=f"File:{fname}", prop="imageinfo",
-                 iiprop="url|extmetadata", iiurlwidth=MAP_W)
+                 iiprop="url|extmetadata", iiurlheight=MAP_H)
     ii = ((info["query"]["pages"][0].get("imageinfo")) or [None])[0]
     if not ii:
         return None
@@ -339,7 +369,7 @@ def render_photo(url, out_png):
     """Cover-crop to the background canvas, darkened so the cards read."""
     from PIL import Image, ImageEnhance, ImageOps
     import io
-    img = Image.open(io.BytesIO(fetch(url, timeout=30))).convert("RGB")
+    img = Image.open(io.BytesIO(_wm_fetch(url))).convert("RGB")
     img = ImageOps.fit(img, (MAP_W, MAP_H), Image.LANCZOS)
     ImageEnhance.Brightness(img).enhance(0.38).save(out_png)
 
@@ -1054,7 +1084,8 @@ def main():
         country = detect_country(text)
         map_png, credit = None, None
         try:  # real file photo of the story's subject first
-            found = find_photo(seg["head"] + ". " + seg["fact"])
+            found = find_photo(". ".join(
+                [seg["head"], seg["fact"]] + [i["desc"] for i in seg["items"]]))
             if found:
                 map_png = os.path.join(d, "bg_photo.png")
                 render_photo(found[0], map_png)
