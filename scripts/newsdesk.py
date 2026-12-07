@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 import wave
 import xml.etree.ElementTree as ET
@@ -269,6 +270,76 @@ def fetch(url, timeout=20):
 
 def strip_html(s):
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(s or ""))).strip()
+
+
+# ---------- story photo (real file photo of the story's subject) ----------
+# A real Wikimedia Commons photo of the main person/organisation/thing - never
+# AI imagery, never a photo claimed to show the event itself (labelled "File
+# photo"). Places are left to the map. Any failure -> the map stays.
+PHOTO_LABELS = ("PERSON", "ORG", "PRODUCT", "FAC", "EVENT", "WORK_OF_ART")
+PHOTO_LICENSES = re.compile(r"^(CC BY(-SA)? [\d.]+|CC0|Public domain|PD)", re.I)
+_NLP = []
+
+
+def photo_entity(ents):
+    """Best subject from spaCy (text, label) pairs: by PHOTO_LABELS order,
+    first mention wins within a label. None if only places/dates etc."""
+    ranked = [(PHOTO_LABELS.index(l), i, t) for i, (t, l) in enumerate(ents)
+              if l in PHOTO_LABELS and len(t) > 2]
+    return min(ranked)[2] if ranked else None
+
+
+def photo_license_ok(short_name):
+    return bool(PHOTO_LICENSES.match(short_name or ""))
+
+
+def _wiki(api, **params):
+    q = urllib.parse.urlencode({"format": "json", "formatversion": 2, **params})
+    return json.loads(fetch(f"{api}?{q}"))
+
+
+def find_photo(text):
+    """(image_url, credit) for the story's subject from Wikimedia Commons, or
+    None. Needs spaCy + en_core_web_sm (installed with kokoro)."""
+    if not _NLP:
+        import spacy
+        _NLP.append(spacy.load("en_core_web_sm"))
+    ent = photo_entity([(e.text, e.label_) for e in _NLP[0](text).ents])
+    if not ent:
+        return None
+    pages = _wiki("https://en.wikipedia.org/w/api.php", action="query",
+                  generator="search", gsrsearch=ent, gsrlimit=1,
+                  prop="pageimages|pageprops", piprop="name")
+    page = (pages.get("query") or {}).get("pages", [{}])[0]
+    fname = page.get("pageimage")
+    if not fname or "disambiguation" in page.get("pageprops", {}):
+        return None
+    if not fname.lower().endswith((".jpg", ".jpeg")):
+        return None  # svg/png lead images are flags, logos, maps - not photos
+    # only files hosted on Commons (local enwiki files are often fair-use)
+    info = _wiki("https://commons.wikimedia.org/w/api.php", action="query",
+                 titles=f"File:{fname}", prop="imageinfo",
+                 iiprop="url|extmetadata", iiurlwidth=MAP_W)
+    ii = ((info["query"]["pages"][0].get("imageinfo")) or [None])[0]
+    if not ii:
+        return None
+    meta = ii.get("extmetadata", {})
+    lic = meta.get("LicenseShortName", {}).get("value", "")
+    if not photo_license_ok(lic):
+        return None
+    artist = strip_html(meta.get("Artist", {}).get("value", ""))
+    artist = (artist[:27] + "...") if len(artist) > 30 else (artist or "Unknown")
+    return ii.get("thumburl") or ii["url"], \
+        f"File photo: {artist} / Wikimedia Commons, {lic}"
+
+
+def render_photo(url, out_png):
+    """Cover-crop to the background canvas, darkened so the cards read."""
+    from PIL import Image, ImageEnhance, ImageOps
+    import io
+    img = Image.open(io.BytesIO(fetch(url, timeout=30))).convert("RGB")
+    img = ImageOps.fit(img, (MAP_W, MAP_H), Image.LANCZOS)
+    ImageEnhance.Brightness(img).enhance(0.38).save(out_png)
 
 
 def parse_rss(data, outlet):
@@ -572,9 +643,9 @@ VOICE = {
     # "auto": ElevenLabs if a key is found, else Kokoro (free, local),
     # else SAPI on Windows. Also accepts "elevenlabs" | "kokoro" | "sapi".
     "engine": "auto",
-    # Kokoro voice (free fallback; None disables). Owner picked am_michael
-    # from samples; others: bm_george, bm_fable, bm_lewis, bm_daniel.
-    "kokoro_voice": "am_michael",
+    # Kokoro voice (free fallback; None disables). Owner picked am_puck
+    # from 10 samples (2026-12-07); best-rated: af_heart, am_fenrir.
+    "kokoro_voice": "am_puck",
     # The id is used directly; set it to None to resolve the name via the
     # voices endpoint instead (the voice must be in the account's My Voices).
     "elevenlabs_voice_name": "Chris Brift",
@@ -822,7 +893,7 @@ def build_video(d, spoken_lines, outlets, wav_path, out_path,
         "-map", "[v]", "-map", "1:a",
         "-c:v", "libx264", "-crf", "26", "-preset", "veryfast",
         "-r", "30", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "96k", "-shortest",
+        "-c:a", "aac", "-b:a", "192k", "-shortest",
         os.path.basename(out_path),
     ]
     subprocess.run(cmd, cwd=d, check=True)
@@ -867,11 +938,12 @@ def render_segment(d, dur, cards, draws, colors, map_png, out_name):
 def build_roundup_video(pack, segs, trailer, all_outlets, audio_path,
                         out_path, metas):
     """Concat per-story segments (identical codec settings, so stream copy)
-    and mux the single narration track. metas: (colors, map_png) per seg."""
+    and mux the single narration track. metas: (colors, bg_png, credit)
+    per seg."""
     durs = seg_times([len(s["spoken"]) for s in segs] + [len(trailer)],
                      audio_duration(audio_path))
     names = []
-    for n, (seg, (colors, map_png)) in enumerate(zip(segs, metas)):
+    for n, (seg, (colors, map_png, credit)) in enumerate(zip(segs, metas)):
         pre = f"tc_{n:02d}"
         cards = {f"{pre}_brand.txt": BRAND,
                  f"{pre}_head.txt": wrap(seg["head"], 18),
@@ -882,8 +954,8 @@ def build_roundup_video(pack, segs, trailer, all_outlets, audio_path,
         if seg["fact"]:
             cards[f"{pre}_fact.txt"] = wrap(seg["fact"], 34)
             draws.insert(2, _drawtext(f"{pre}_fact.txt", 42, 1000))
-        if map_png:
-            cards[f"{pre}_credit.txt"] = "Map data: Natural Earth (public domain)"
+        if map_png and credit:
+            cards[f"{pre}_credit.txt"] = credit
             draws.append(_drawtext(f"{pre}_credit.txt", 26, 1840,
                                    color="0x7f8ea8"))
         name = f"seg{n:02d}.mp4"
@@ -905,7 +977,7 @@ def build_roundup_video(pack, segs, trailer, all_outlets, audio_path,
                     "-f", "concat", "-safe", "0", "-i", "concat.txt",
                     "-i", os.path.basename(audio_path),
                     "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-                    "-c:a", "aac", "-b:a", "96k", "-shortest",
+                    "-c:a", "aac", "-b:a", "192k", "-shortest",
                     os.path.basename(out_path)], cwd=pack, check=True)
     os.remove(os.path.join(pack, "concat.txt"))
     for nm in names:
@@ -976,15 +1048,25 @@ def main():
         text = " ".join(i["title"] + " " + i["desc"] for i in used)
         topic = classify_topic(text)
         country = detect_country(text)
-        map_png = None
-        if country:
+        map_png, credit = None, None
+        try:  # real file photo of the story's subject first
+            found = find_photo(seg["head"] + ". " + seg["fact"])
+            if found:
+                map_png = os.path.join(d, "bg_photo.png")
+                render_photo(found[0], map_png)
+                credit = found[1]
+        except Exception as e:
+            print(f"photo skipped: {type(e).__name__}: {e}")
+            map_png = None
+        if not map_png and country:
             map_png = os.path.join(d, "bg_map.png")
             try:
                 render_map(country, map_png, topic[3])
+                credit = "Map data: Natural Earth (public domain)"
             except Exception as e:
                 print(f"map failed for {country}: {e}")
                 map_png = None
-        metas.append((topic, map_png))
+        metas.append((topic, map_png, credit))
         if PER_STORY_VIDEOS:
             audio = synth_voice(spoken, d)
             build_video(d, spoken.split("\n\n"), outlets[:2], audio,
@@ -993,7 +1075,8 @@ def main():
             if audio.endswith(".wav"):  # mp3 stays as the quota-saving cache
                 os.remove(audio)
         print(f"ready {os.path.basename(d)} [{topic[0]}"
-              f"{', ' + country if country else ''}]")
+              f"{', ' + country if country else ''}"
+              f"{', photo' if credit and 'photo' in credit else ''}]")
 
     full_spoken = "\n\n".join(s["spoken"] for s in segs) + "\n\n" + trailer
     write_roundup_files(pack, full_spoken, caption, hashtags, segs, checked_at)
@@ -1002,7 +1085,7 @@ def main():
                         os.path.join(pack, "roundup.mp4"), metas)
     if audio.endswith(".wav"):  # mp3 stays as the quota-saving cache
         os.remove(audio)
-    for _topic, map_png in metas:
+    for _topic, map_png, _credit in metas:
         if map_png and os.path.exists(map_png):
             os.remove(map_png)
     print(f"built roundup.mp4 ({len(segs)} stories)")
