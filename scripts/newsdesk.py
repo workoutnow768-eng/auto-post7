@@ -333,6 +333,59 @@ def find_photo(text):
         found = _commons_photo(ent)
         if found:
             return found
+    q = topic_query(text)
+    return _commons_search(q) if q else None
+
+
+# Generic "file photo" by story keyword when no named subject has a photo.
+# Neutral scene-setters only - never accident/violence/war imagery, which a
+# viewer could take for footage of this event.
+TOPIC_PHOTOS = [
+    (r"subway|metro|underground", "subway train"),
+    (r"prison|jail|inmate|escape", "prison fence"),
+    (r"court|indict|trial|judge|sentenc|charged|lawsuit", "courthouse"),
+    (r"hospital|ebola|virus|malaria|disease|outbreak|vaccine",
+     "hospital corridor"),
+    (r"election|vote|ballot|polls?\b|referendum", "ballot box"),
+    (r"parliament|minister|government|senate|congress", "parliament building"),
+    (r"police|arrest|murder|killed|shooting|stabbing", "police car"),
+    (r"cliff|mountains?", "mountain road"),
+    (r"flight|plane|airline|airport", "airliner"),
+    (r"wildfire|bushfire", "bushfire smoke"),
+    (r"flood|storm|hurricane|cyclone", "storm clouds"),
+    (r"\bai\b|artificial intelligence|chatbot", "data center"),
+    (r"chip|semiconductor|nvidia", "silicon wafer"),
+    (r"rocket|spacecraft|nasa|orbit|satellite", "rocket launch"),
+    (r"robot", "industrial robot"),
+]
+
+
+def topic_query(text):
+    """First TOPIC_PHOTOS search term whose keyword appears, else None."""
+    low = text.lower()
+    for pat, q in TOPIC_PHOTOS:
+        if re.search(rf"\b(?:{pat})", low):
+            return q
+    return None
+
+
+def _commons_search(query):
+    """First free-licensed, large JPEG photo from a Commons file search."""
+    res = _wiki("https://commons.wikimedia.org/w/api.php", action="query",
+                generator="search", gsrsearch=f"{query} filetype:bitmap",
+                gsrnamespace=6, gsrlimit=10, prop="imageinfo",
+                iiprop="url|extmetadata|size", iiurlheight=MAP_H)
+    pages = sorted((res.get("query") or {}).get("pages", []),
+                   key=lambda pg: pg.get("index", 99))
+    for pg in pages:
+        ii = (pg.get("imageinfo") or [None])[0]
+        if not ii or not pg["title"].lower().endswith((".jpg", ".jpeg")):
+            continue
+        if ii.get("width", 0) < 1200:
+            continue  # too small to fill a phone screen
+        found = _usable(ii)
+        if found:
+            return found
     return None
 
 
@@ -353,6 +406,11 @@ def _commons_photo(title):
                  titles=f"File:{fname}", prop="imageinfo",
                  iiprop="url|extmetadata", iiurlheight=MAP_H)
     ii = ((info["query"]["pages"][0].get("imageinfo")) or [None])[0]
+    return _usable(ii)
+
+
+def _usable(ii):
+    """(url, credit) for a Commons imageinfo dict with a free license."""
     if not ii:
         return None
     meta = ii.get("extmetadata", {})
