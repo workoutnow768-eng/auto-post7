@@ -934,7 +934,9 @@ FONT = "C\\:/Windows/Fonts/arialbd.ttf" if sys.platform == "win32" \
 
 def _drawtext(textfile, size, y, start=None, end=None, color="white"):
     s = (f"drawtext=fontfile='{FONT}':textfile='{textfile}':fontsize={size}:"
-         f"fontcolor={color}:line_spacing=16:x=(w-text_w)/2:y={y}")
+         f"fontcolor={color}:line_spacing=16:x=(w-text_w)/2:y={y}"
+         # ffmpeg 6.1 (ubuntu CI) shaping draws each newline as a tofu box
+         ":text_shaping=0")
     if start is not None:
         s += f":enable='between(t,{start},{end})'"
     return s
@@ -1039,9 +1041,12 @@ def build_roundup_video(pack, segs, trailer, all_outlets, audio_path,
         pre = f"tc_{n:02d}"
         cards = {f"{pre}_brand.txt": BRAND,
                  f"{pre}_head.txt": wrap(seg["head"], 18),
-                 f"{pre}_out.txt": " · ".join(seg["outlets"])}
+                 # 3 names max: DejaVu (CI) is wide and 6 ran off-screen
+                 f"{pre}_out.txt": " · ".join(seg["outlets"][:3]) + (
+                     f" +{len(seg['outlets']) - 3}"
+                     if len(seg["outlets"]) > 3 else "")}
         draws = [_drawtext(f"{pre}_brand.txt", 40, 120, color=BRAND_COLOR),
-                 _drawtext(f"{pre}_head.txt", 84, 320),
+                 _drawtext(f"{pre}_head.txt", 76, 320),
                  _drawtext(f"{pre}_out.txt", 34, 1700, color="0x9fb0c8")]
         if seg["fact"]:
             cards[f"{pre}_fact.txt"] = wrap(seg["fact"], 34)
