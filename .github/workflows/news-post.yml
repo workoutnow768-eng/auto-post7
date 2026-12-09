@@ -14,7 +14,12 @@ on:
     # year-round; a later cron would trip the post-immediately fallback
     # in summer.
     - cron: "37 19 * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build the news video only: no commit, no Buffer post (download it from the run's Artifacts)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -48,11 +53,20 @@ jobs:
         run: python scripts/news_post.py --build --niche news
 
       - name: Build the tech roundup
+        if: ${{ !inputs.dry_run }}
         env:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
         run: python scripts/news_post.py --build --niche tech
 
+      - name: Dry run - keep the video as a downloadable artifact
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: news-dry-run
+          path: output/news/
+
       - name: Commit + push the videos (Buffer fetches them by URL)
+        if: ${{ !inputs.dry_run }}
         run: |
           git config user.name "social-bot"
           git config user.email "social-bot@users.noreply.github.com"
@@ -65,11 +79,13 @@ jobs:
       # news first so an unset/broken tech channel never blocks the news
       # post. The two niches are on SEPARATE Buffer accounts: own tokens.
       - name: Schedule news on Buffer
+        if: ${{ !inputs.dry_run }}
         env:
           BUFFER_ACCESS_TOKEN_DOGS: ${{ secrets.BUFFER_ACCESS_TOKEN_DOGS }}
         run: python scripts/news_post.py --schedule --niche news
 
       - name: Schedule tech on Buffer
+        if: ${{ !inputs.dry_run }}
         env:
           BUFFER_ACCESS_TOKEN_TECH: ${{ secrets.BUFFER_ACCESS_TOKEN_TECH }}
         run: python scripts/news_post.py --schedule --niche tech
