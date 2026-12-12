@@ -322,13 +322,17 @@ def _wiki(api, **params):
     return json.loads(_wm_fetch(f"{api}?{q}"))
 
 
-def find_photo(text):
+def find_photo(text, extra=""):
     """(image_url, credit) for the story's subject from Wikimedia Commons, or
     None. Needs spaCy + en_core_web_sm (installed with kokoro)."""
     if not _NLP:
         import spacy
         _NLP.append(spacy.load("en_core_web_sm"))
     ents = [(e.text, e.label_) for e in _NLP[0](text).ents]
+    # outlet summaries add people only: a passing "Covid" there once put a
+    # virus diagram behind a story about the world's oldest person
+    ents += [(e.text, e.label_) for e in _NLP[0](extra).ents
+             if e.label_ == "PERSON"]
     for ent in photo_entities(ents):
         found = _commons_photo(ent)
         if found:
@@ -429,7 +433,16 @@ def render_photo(url, out_png):
     import io
     img = Image.open(io.BytesIO(_wm_fetch(url))).convert("RGB")
     img = ImageOps.fit(img, (MAP_W, MAP_H), Image.LANCZOS)
-    ImageEnhance.Brightness(img).enhance(0.38).save(out_png)
+    img = ImageEnhance.Color(ImageEnhance.Brightness(img).enhance(0.72))         .enhance(1.15)
+    # top/bottom shade for the cards; the middle of the photo stays visible
+    shade = Image.new("L", (1, MAP_H))
+    for y in range(MAP_H):
+        f = y / MAP_H
+        shade.putpixel((0, y), int(255 * (0.55 if f < 0.12 else
+                                          0.25 if f < 0.55 else
+                                          0.25 + 0.6 * (f - 0.55) / 0.45)))
+    black = Image.new("RGB", img.size, (0, 0, 0))
+    Image.composite(black, img, shade.resize(img.size)).save(out_png)
 
 
 def parse_rss(data, outlet):
@@ -1003,30 +1016,210 @@ def seg_times(char_lens, total_dur):
     return [total_dur * n / total for n in char_lens]
 
 
-def render_segment(d, dur, cards, draws, colors, map_png, out_name):
-    """One silent video segment (hard-cut building block of the roundup)."""
-    for name, text in cards.items():
-        # newline="\n": drawtext renders a \r as an extra blank line
-        with open(os.path.join(d, name), "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-    if map_png:
+# ---------- designed cards (PIL layers, animated in ffmpeg) ----------
+# Text is drawn with Pillow, not ffmpeg drawtext: identical layout on
+# Windows and the ubuntu runner (no tofu boxes, pixel-accurate wrapping).
+# TikTok safe area: keep text inside x 60..960 and above y ~1560 (the
+# right-hand buttons and the bottom caption cover the rest).
+W, H = 1080, 1920
+SAFE_X, SAFE_R, SAFE_BOTTOM = 60, 960, 1560
+INK = (10, 12, 18)
+_FONT_CACHE = {}
+FONT_CANDIDATES = {
+    "heavy": ["seguibl.ttf", "Roboto-Black.ttf", "DejaVuSans-Bold.ttf"],
+    "bold": ["segoeuib.ttf", "Roboto-Bold.ttf", "DejaVuSans-Bold.ttf"],
+}
+
+
+def _font_path(names):
+    import glob
+    roots = ["C:/Windows/Fonts", "/usr/share/fonts"]
+    for name in names:
+        for root in roots:
+            hits = glob.glob(os.path.join(root, "**", name), recursive=True)
+            if hits:
+                return hits[0]
+    raise FileNotFoundError(f"none of {names} installed")
+
+
+def card_font(kind, size):
+    from PIL import ImageFont
+    key = (kind, size)
+    if key not in _FONT_CACHE:
+        _FONT_CACHE[key] = ImageFont.truetype(
+            _font_path(FONT_CANDIDATES[kind]), size)
+    return _FONT_CACHE[key]
+
+
+def wrap_px(text, font, max_w):
+    """Greedy word wrap by rendered pixel width."""
+    lines, line = [], ""
+    for word in text.split():
+        trial = f"{line} {word}".strip()
+        if line and font.getlength(trial) > max_w:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    return lines + ([line] if line else [])
+
+
+def _layer():
+    from PIL import Image
+    return Image.new("RGBA", (W, H), (0, 0, 0, 0))
+
+
+def _pill(draw, x, y, text, font, fill, ink, pad=(22, 10)):
+    """Rounded label; returns its right edge."""
+    l, t, r, b = draw.textbbox((0, 0), text, font=font)
+    w, h = r - l + 2 * pad[0], b - t + 2 * pad[1]
+    draw.rounded_rectangle((x, y, x + w, y + h), radius=h // 2, fill=fill)
+    draw.text((x + pad[0] - l, y + pad[1] - t), text, font=font, fill=ink)
+    return x + w
+
+
+def chrome_layer(accent, n, total, ticks, credit):
+    """Static frame: brand pill, story counter, progress ticks, credit."""
+    from PIL import ImageDraw
+    img = _layer()
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, 0, W, 10), fill=(255, 255, 255, 50))  # progress track
+    for x in ticks:  # story boundaries on the track
+        d.rectangle((x - 3, 0, x + 3, 10), fill=(0, 0, 0, 200))
+    date = datetime.date.today().strftime("%d %b").upper()
+    right = _pill(d, SAFE_X, 96, BRAND, card_font("heavy", 34),
+                  accent + (255,), INK)
+    _pill(d, right + 14, 96, date, card_font("bold", 34),
+          (255, 255, 255, 40), (255, 255, 255, 230))
+    if n is not None:
+        f = card_font("heavy", 34)
+        label = f"{n}/{total}"
+        tw = d.textlength(label, font=f) + 44
+        _pill(d, SAFE_R - tw, 96, label, f, (0, 0, 0, 150), (255, 255, 255))
+    if credit:
+        d.text((SAFE_X, SAFE_BOTTOM + 20), credit,
+               font=card_font("bold", 24), fill=(255, 255, 255, 150))
+    return img
+
+
+def head_layer(head, accent, y0=300):
+    """Headline as stacked white highlight boxes. Returns (img, bottom)."""
+    from PIL import ImageDraw
+    img = _layer()
+    d = ImageDraw.Draw(img)
+    size = 84 if len(head) < 60 else 72
+    f = card_font("heavy", size)
+    y = y0
+    d.rectangle((SAFE_X, y, SAFE_X + 120, y + 10), fill=accent + (255,))
+    y += 34
+    for line in wrap_px(head, f, SAFE_R - SAFE_X - 40):
+        l, t, r, b = d.textbbox((0, 0), line, font=f)
+        box = (SAFE_X, y, SAFE_X + (r - l) + 40, y + (b - t) + 34)
+        d.rounded_rectangle(box, radius=14, fill=(255, 255, 255, 245))
+        d.text((SAFE_X + 20 - l, y + 17 - t), line, font=f, fill=INK)
+        y = box[3] + 10
+    return img, y
+
+
+def body_layer(fact, outlets, accent, y0):
+    """Fact on a dark glass card + 'Reported by' outlet chips."""
+    from PIL import ImageDraw
+    img = _layer()
+    d = ImageDraw.Draw(img)
+    y = y0
+    if fact:
+        f = card_font("bold", 44)
+        lines = wrap_px(fact, f, SAFE_R - SAFE_X - 90)
+        lh = 58
+        hgt = len(lines) * lh + 60
+        d.rounded_rectangle((SAFE_X, y, SAFE_R, y + hgt), radius=22,
+                            fill=(8, 10, 16, 200))
+        d.rounded_rectangle((SAFE_X, y, SAFE_X + 10, y + hgt), radius=5,
+                            fill=accent + (255,))
+        for i, line in enumerate(lines):
+            d.text((SAFE_X + 48, y + 30 + i * lh), line, font=f,
+                   fill=(255, 255, 255))
+        y += hgt + 30
+    small = card_font("bold", 26)
+    d.text((SAFE_X, y), "REPORTED BY", font=small, fill=(255, 255, 255, 170))
+    y += 44
+    x = SAFE_X
+    chip = card_font("bold", 30)
+    shown = outlets[:3] + ([f"+{len(outlets) - 3}"] if len(outlets) > 3 else [])
+    for name in shown:
+        x = _pill(d, x, y, name, chip, (255, 255, 255, 235), INK) + 12
+    return img, y + 56
+
+
+def outro_layer(all_outlets, accent):
+    from PIL import ImageDraw
+    img = _layer()
+    d = ImageDraw.Draw(img)
+    f = card_font("heavy", 92)
+    y = 560
+    for line in wrap_px(BRAND, f, SAFE_R - SAFE_X):
+        d.text((SAFE_X, y), line, font=f, fill=(255, 255, 255))
+        y += 108
+    d.rectangle((SAFE_X, y + 10, SAFE_X + 120, y + 20), fill=accent + (255,))
+    y += 70
+    d.text((SAFE_X, y), "SOURCES", font=card_font("bold", 30),
+           fill=(255, 255, 255, 170))
+    y += 54
+    chip, x = card_font("bold", 34), SAFE_X
+    for name in all_outlets:
+        w = d.textlength(name, font=chip) + 44
+        if x + w > SAFE_R:
+            x, y = SAFE_X, y + 76
+        x = _pill(d, x, y, name, chip, (255, 255, 255, 235), INK) + 14
+    y += 130
+    d.text((SAFE_X, y), "Developing stories - details may change.",
+           font=card_font("bold", 34), fill=(255, 255, 255, 200))
+    _pill(d, SAFE_X, y + 80, "FOLLOW FOR THE NEXT BRIEF",
+          card_font("heavy", 38), accent + (255,), INK, pad=(30, 16))
+    return img
+
+
+def fill_bar(accent):
+    from PIL import Image
+    return Image.new("RGBA", (W, 10), accent + (255,))
+
+
+def render_segment(d, dur, layers, colors, bg_png, prog, zoom_in, out_name,
+                   body_delay=0.55):
+    """One silent segment: background (Ken Burns) + progress fill sliding
+    from prog[0] to prog[1] + chrome + headline (slides up, fades in) +
+    body (fades in). layers: dict of saved PNG names in d."""
+    if bg_png:
         bg = ["-loop", "1", "-framerate", "30", "-t", f"{dur:.2f}",
-              "-i", map_png]
-        zoom = ("zoompan=z='1.05+0.00022*on':x='iw/2-(iw/zoom/2)':"
-                "y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=30,")
+              "-i", bg_png]
+        z = ("min(1.0+0.0007*on,1.15)" if zoom_in
+             else "max(1.15-0.0007*on,1.0)")
+        zoom = (f"zoompan=z='{z}':x='iw/2-(iw/zoom/2)':"
+                "y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=30")
     else:
         _, c0, c1, _a = colors
-        bg = ["-f", "lavfi",
-              "-i", f"gradients=s=1080x1920:c0={c0}:c1={c1}:speed=0.01:d={dur:.2f}"]
-        zoom = ""
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", *bg,
-           "-filter_complex", f"[0:v]{zoom}{','.join(draws)}[v]",
-           "-map", "[v]", "-t", f"{dur:.2f}",
-           "-c:v", "libx264", "-crf", "26", "-preset", "veryfast",
+        bg = ["-f", "lavfi", "-i", f"gradients=s=1080x1920:c0={c0}:c1={c1}"
+              f":speed=0.01:d={dur:.2f}"]
+        zoom = "null"
+    ins = []
+    for name in ("fill", "chrome", "head", "body"):
+        ins += ["-loop", "1", "-framerate", "30", "-t", f"{dur:.2f}",
+                "-i", layers[name]]
+    a, b = prog
+    graph = (
+        f"[0:v]{zoom},format=yuv420p[bg];"
+        f"[bg][1:v]overlay=x='-{W}+{W}*({a:.4f}+({b - a:.4f})*t/{dur:.2f})'"
+        f":y=0[p];"
+        "[p][2:v]overlay=0:0[c];"
+        "[3:v]format=rgba,fade=t=in:st=0:d=0.35:alpha=1[h];"
+        "[c][h]overlay=x=0:y='50*max(0,1-t/0.35)'[e];"
+        f"[4:v]format=rgba,fade=t=in:st={body_delay}:d=0.4:alpha=1[b];"
+        "[e][b]overlay=0:0,format=yuv420p[v]")
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", *bg, *ins,
+           "-filter_complex", graph, "-map", "[v]", "-t", f"{dur:.2f}",
+           "-c:v", "libx264", "-crf", "24", "-preset", "veryfast",
            "-r", "30", "-pix_fmt", "yuv420p", out_name]
     subprocess.run(cmd, cwd=d, check=True)
-    for name in cards:
-        os.remove(os.path.join(d, name))
 
 
 def build_roundup_video(pack, segs, trailer, all_outlets, audio_path,
@@ -1036,35 +1229,49 @@ def build_roundup_video(pack, segs, trailer, all_outlets, audio_path,
     per seg."""
     durs = seg_times([len(s["spoken"]) for s in segs] + [len(trailer)],
                      audio_duration(audio_path))
-    names = []
-    for n, (seg, (colors, map_png, credit)) in enumerate(zip(segs, metas)):
-        pre = f"tc_{n:02d}"
-        cards = {f"{pre}_brand.txt": BRAND,
-                 f"{pre}_head.txt": wrap(seg["head"], 18),
-                 # 3 names max: DejaVu (CI) is wide and 6 ran off-screen
-                 f"{pre}_out.txt": " · ".join(seg["outlets"][:3]) + (
-                     f" +{len(seg['outlets']) - 3}"
-                     if len(seg["outlets"]) > 3 else "")}
-        draws = [_drawtext(f"{pre}_brand.txt", 40, 120, color=BRAND_COLOR),
-                 _drawtext(f"{pre}_head.txt", 76, 320),
-                 _drawtext(f"{pre}_out.txt", 34, 1700, color="0x9fb0c8")]
-        if seg["fact"]:
-            cards[f"{pre}_fact.txt"] = wrap(seg["fact"], 34)
-            draws.insert(2, _drawtext(f"{pre}_fact.txt", 42, 1000))
-        if map_png and credit:
-            cards[f"{pre}_credit.txt"] = credit
-            draws.append(_drawtext(f"{pre}_credit.txt", 26, 1840,
-                                   color="0x7f8ea8"))
+    durs = [max(x, 2.0) for x in durs]
+    total = sum(durs)
+    edges = [sum(durs[:i]) / total for i in range(len(durs) + 1)]
+    ticks = [int(W * e) for e in edges[1:-1]]
+    names, tmp = [], []
+
+    def save(img, name):
+        img.save(os.path.join(pack, name))
+        tmp.append(name)
+        return name
+
+    for n, (seg, (colors, bg_png, credit)) in enumerate(zip(segs, metas)):
+        accent = tuple(colors[3])
+        # lay out once to measure, then centre the block in the safe area
+        _, hb = head_layer(seg["head"], accent, 0)
+        _, bb = body_layer(seg["fact"], seg["outlets"], accent, hb + 40)
+        top = max(220, (220 + SAFE_BOTTOM - bb) // 2)
+        head, bottom = head_layer(seg["head"], accent, top)
+        body, _ = body_layer(seg["fact"], seg["outlets"], accent, bottom + 40)
+        layers = {
+            "fill": save(fill_bar(accent), f"l{n:02d}_fill.png"),
+            "chrome": save(chrome_layer(accent, n + 1, len(segs), ticks,
+                                        credit if bg_png else None),
+                           f"l{n:02d}_chrome.png"),
+            "head": save(head, f"l{n:02d}_head.png"),
+            "body": save(body, f"l{n:02d}_body.png"),
+        }
         name = f"seg{n:02d}.mp4"
-        render_segment(pack, max(durs[n], 2.0), cards, draws, colors,
-                       map_png, name)
+        render_segment(pack, durs[n], layers, colors,
+                       bg_png,
+                       (edges[n], edges[n + 1]), n % 2 == 0, name)
         names.append(name)
-    cards = {"tc_z_brand.txt": BRAND,
-             "tc_z_src.txt": "Sources:\n" + "\n".join(all_outlets)}
-    draws = [_drawtext("tc_z_brand.txt", 40, 120, color=BRAND_COLOR),
-             _drawtext("tc_z_src.txt", 56, 700)]
-    render_segment(pack, max(durs[-1], 2.0), cards, draws, DEFAULT_TOPIC,
-                   None, "seg_z.mp4")
+    accent = tuple(DEFAULT_TOPIC[3]) if NICHE == "news" else \
+        tuple(TECH_DEFAULT[3])
+    layers = {
+        "fill": save(fill_bar(accent), "lz_fill.png"),
+        "chrome": save(chrome_layer(accent, None, len(segs), ticks, None),
+                       "lz_chrome.png"),
+        "head": save(_layer(), "lz_head.png"),
+        "body": save(outro_layer(all_outlets, accent), "lz_body.png"),
+    }
+    render_segment(pack, durs[-1], layers, DEFAULT_TOPIC, None,
+                   (edges[-2], 1.0), True, "seg_z.mp4", body_delay=0)
     names.append("seg_z.mp4")
     with open(os.path.join(pack, "concat.txt"), "w", encoding="utf-8",
               newline="\n") as f:
@@ -1077,7 +1284,7 @@ def build_roundup_video(pack, segs, trailer, all_outlets, audio_path,
                     "-c:a", "aac", "-b:a", "192k", "-shortest",
                     os.path.basename(out_path)], cwd=pack, check=True)
     os.remove(os.path.join(pack, "concat.txt"))
-    for nm in names:
+    for nm in names + tmp:
         os.remove(os.path.join(pack, nm))
 
 
@@ -1147,8 +1354,8 @@ def main():
         country = detect_country(text)
         map_png, credit = None, None
         try:  # real file photo of the story's subject first
-            found = find_photo(". ".join(
-                [seg["head"], seg["fact"]] + [i["desc"] for i in seg["items"]]))
+            found = find_photo(seg["head"] + ". " + seg["fact"],
+                               ". ".join(i["desc"] for i in seg["items"]))
             if found:
                 map_png = os.path.join(d, "bg_photo.png")
                 render_photo(found[0], map_png)
