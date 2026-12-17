@@ -57,8 +57,11 @@ jobs:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
         run: python scripts/news_post.py --build --niche news
 
+      # a thin tech day (no new 2-outlet story) must not block the news post
       - name: Build the tech roundup
+        id: tech
         if: ${{ !inputs.dry_run }}
+        continue-on-error: true
         env:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
         run: python scripts/news_post.py --build --niche tech
@@ -90,7 +93,7 @@ jobs:
         run: python scripts/news_post.py --schedule --niche news
 
       - name: Schedule tech on Buffer
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && steps.tech.outcome == 'success' }}
         env:
           BUFFER_ACCESS_TOKEN_TECH: ${{ secrets.BUFFER_ACCESS_TOKEN_TECH }}
         run: python scripts/news_post.py --schedule --niche tech
