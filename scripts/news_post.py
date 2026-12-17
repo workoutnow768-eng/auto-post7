@@ -66,12 +66,30 @@ def due_time(slot, now_utc):
 
 
 def dst(niche, slot):
+    # one folder (and so one video URL) per run: GitHub starts crons hours
+    # late, so two runs could share a date+slot, overwrite one file and
+    # Buffer re-posted the same video
     today = datetime.date.today().isoformat()
-    return os.path.join(OUT_DIR, niche, f"{today}-{slot}")
+    run = os.environ.get("GITHUB_RUN_ID", "local")
+    return os.path.join(OUT_DIR, niche, f"{today}-{slot}-{run}")
+
+
+def posted_links(niche_dir):
+    """Source URLs of every roundup still kept in output/<niche>/."""
+    links = set()
+    for n in os.listdir(niche_dir) if os.path.isdir(niche_dir) else []:
+        md = os.path.join(niche_dir, n, "roundup.md")
+        if os.path.isfile(md):
+            with open(md, encoding="utf-8") as f:
+                text = f.read()
+            links |= set(re.findall(r"https?://\S+",
+                                    text.partition("## Source URLs")[2]))
+    return links
 
 
 def build(niche, slot):
     newsdesk.set_niche(niche)
+    newsdesk.POSTED_LINKS = posted_links(os.path.join(OUT_DIR, niche))
     newsdesk.main()  # fails loud if ElevenLabs is unavailable (Linux)
     pack = os.path.join(os.path.dirname(os.path.abspath(newsdesk.__file__)),
                         "packs",
@@ -109,11 +127,10 @@ def schedule(niche, slot):
                         for c in chans if c})
         sys.exit(f"CONFIG['buffer_channels']['{niche}'] is empty - set it in "
                  f"scripts/news_post.py. Channels on this account: {names}")
-    today = datetime.date.today().isoformat()
     repo = os.environ.get("GITHUB_REPOSITORY", "workoutnow768-eng/auto-post7")
     branch = os.environ.get("GITHUB_REF_NAME", "main")
     video_url = (f"https://raw.githubusercontent.com/{repo}/{branch}/"
-                 f"output/{niche}/{today}-{slot}/roundup.mp4")
+                 f"output/{niche}/{os.path.basename(dst(niche, slot))}/roundup.mp4")
     due = due_time(slot, datetime.datetime.now(datetime.timezone.utc))
     post = buffer_client.create_video_post(
         channel, caption(niche, slot), video_url,

@@ -31,6 +31,9 @@ import xml.etree.ElementTree as ET
 BRAND = "THE DAILY BRIEF"
 BRAND_COLOR = "0x8fb4ff"
 MAX_STORIES = 6
+# links already used in earlier roundups (news_post.py fills this from
+# output/); a story citing any of them is skipped so posts don't repeat
+POSTED_LINKS = set()
 MIN_STORIES_OUTLETS = 2
 PER_STORY_VIDEOS = False  # the daily roundup is the product; flip for singles
 
@@ -1338,9 +1341,10 @@ def main():
     items = fresh_items(items)
     if SKIP_TITLE:
         items = [i for i in items if not SKIP_TITLE.search(i["title"])]
-    stories = pick_stories(cluster(items))
+    stories = pick_stories([c for c in cluster(items)
+                            if not any(i["link"] in POSTED_LINKS for i in c)])
     if not stories:
-        sys.exit("No story confirmed by 2+ outlets; nothing to build.")
+        sys.exit("No new story confirmed by 2+ outlets; nothing to build.")
 
     segs, trailer, caption, hashtags, all_outlets = build_roundup(stories)
     metas = []
